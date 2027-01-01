@@ -175,9 +175,24 @@ class RedmineIssueCategory:
 
 @dataclass
 class RedmineMembership:
+    """Membresía de un proyecto en Redmine (usuario o grupo)."""
+
     id: int
-    user_id: int
-    user_name: str
+    user_id: int = 0
+    user_name: str = ""
+    group_id: int = 0
+    group_name: str = ""
+    is_group: bool = False
+
+    @property
+    def principal_id(self) -> int:
+        """ID utilizable como `assigned_to_id` (usuario o grupo)."""
+        return self.group_id if self.is_group else self.user_id
+
+    @property
+    def display_name(self) -> str:
+        """Nombre visible del principal (usuario o grupo)."""
+        return self.group_name if self.is_group else self.user_name
 
 
 @dataclass
@@ -881,8 +896,15 @@ class RedmineClient:
             payload["issue"]["custom_fields"] = self._serialize_custom_fields(custom_fields)
         return self._put(f"/issues/{issue_id}.json", payload)
 
-    def assign_issue(self, issue_id: int, user_id: int, notes: str = "") -> dict:
-        fields: dict[str, Any] = {"assigned_to_id": user_id}
+    def assign_issue(self, issue_id: int, user_id: int | None = None,
+                     notes: str = "", assigned_to_id: int | None = None) -> dict:
+        """Asigna un issue a un usuario o grupo (ID de principal).
+
+        Acepta el destino como `user_id` (nombre histórico) o como
+        `assigned_to_id`; ambos admiten IDs de usuario y de grupo.
+        """
+        target_id = assigned_to_id if assigned_to_id is not None else user_id
+        fields: dict[str, Any] = {"assigned_to_id": target_id}
         if notes:
             fields["notes"] = notes
         return self.update_issue(issue_id, **fields)
@@ -1347,15 +1369,51 @@ class RedmineClient:
     # ---- Miembros del proyecto ----
 
     def get_project_memberships(self, project_id: int) -> list[RedmineMembership]:
+        """Obtiene las membresías (usuarios y grupos) de un proyecto.
+
+        Realiza una única petición GET a `/projects/{id}/memberships.json` con
+        `limit=200`. Las entradas sin principal válido (sin `user` ni `group`,
+        o sin `id` de principal) se descartan registrándolas a nivel debug. Si
+        una membresía válida no trae `id` de membresía, se usa 0. Si la
+        respuesta no trae `memberships`, devuelve una lista vacía.
+        """
         raw = self._get(f"/projects/{project_id}/memberships.json", params={"limit": 200})
-        memberships = []
-        for m in raw.get("memberships", []):
-            user = m.get("user", {})
-            memberships.append(RedmineMembership(
-                id=m["id"],
-                user_id=user.get("id", 0),
-                user_name=user.get("name", ""),
-            ))
+        memberships: list[RedmineMembership] = []
+        for m in raw.get("memberships") or []:
+            if "group" in m:
+                group = m.get("group") or {}
+                group_id = group.get("id", 0)
+                if not group_id:
+                    logger.debug(
+                        "Membresía de grupo sin id descartada (proyecto %s): %s",
+                        project_id, m,
+                    )
+                    continue
+                memberships.append(RedmineMembership(
+                    id=m.get("id", 0),
+                    group_id=group_id,
+                    group_name=group.get("name", ""),
+                    is_group=True,
+                ))
+            elif "user" in m:
+                user = m.get("user") or {}
+                user_id = user.get("id", 0)
+                if not user_id:
+                    logger.debug(
+                        "Membresía de usuario sin id descartada (proyecto %s): %s",
+                        project_id, m,
+                    )
+                    continue
+                memberships.append(RedmineMembership(
+                    id=m.get("id", 0),
+                    user_id=user_id,
+                    user_name=user.get("name", ""),
+                ))
+            else:
+                logger.debug(
+                    "Membresía sin usuario ni grupo descartada (proyecto %s): %s",
+                    project_id, m,
+                )
         return memberships
 
     def get_current_user_id(self) -> int:

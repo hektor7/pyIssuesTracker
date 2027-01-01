@@ -109,6 +109,16 @@ class TestAssignIssue:
             {"issue": {"assigned_to_id": 7, "notes": "test notes"}},
         )
 
+    def test_assign_issue_con_grupo_y_notas(self, client):
+        """Asignar a un grupo envía su ID (12) y las notas en el PUT."""
+        client.assign_issue(
+            issue_id=42, assigned_to_id=12, notes="Asignado al equipo"
+        )
+        client._put.assert_called_once_with(
+            "/issues/42.json",
+            {"issue": {"assigned_to_id": 12, "notes": "Asignado al equipo"}},
+        )
+
 
 class TestCompleteIssue:
     def test_complete_issue_without_notes(self, client):
@@ -240,6 +250,67 @@ class TestGetIssuesMultiProject:
         client._get = MagicMock(side_effect=[{"issues": p1}, RedmineError("404")])
         result = client.get_issues(project_id=[1, 2])
         assert [iss.id for iss in result] == [1]
+
+
+class TestGetIssuesAsignadosGrupo:
+    """get_issues acepta IDs de grupo en assigned_to_id sin distinguir el tipo."""
+
+    @staticmethod
+    def _issue_json(iid, assigned_to_id=0, assigned_to_name=""):
+        data = {
+            "id": iid,
+            "subject": f"Issue {iid}",
+            "project": {"id": 1, "name": "P"},
+            "status": {"id": 1, "name": "Abierta"},
+            "updated_on": f"2026-09-0{iid}T10:00:00Z",
+        }
+        if assigned_to_id:
+            data["assigned_to"] = {
+                "id": assigned_to_id,
+                "name": assigned_to_name or f"Principal {assigned_to_id}",
+            }
+        return data
+
+    def test_get_issues_assigned_to_id_grupo_unico(self, client):
+        """Un único ID de grupo se envía como parámetro assigned_to_id."""
+        client._get = MagicMock(return_value={"issues": []})
+
+        client.get_issues(assigned_to_id=[12])
+
+        _, kwargs = client._get.call_args
+        assert kwargs["params"]["assigned_to_id"] == 12
+
+    def test_get_issues_varios_asignados_incluye_grupo(self, client):
+        """Varios IDs (usuario + grupo) filtran client-side con OR."""
+        client._get = MagicMock(return_value={"issues": [
+            self._issue_json(1, 7, "Ana"),
+            self._issue_json(2, 12, "Soporte"),
+            self._issue_json(3, 9, "Luis"),
+        ]})
+
+        result = client.get_issues(assigned_to_id=[7, 12])
+
+        assert sorted(iss.id for iss in result) == [1, 2]
+
+    def test_get_issues_grupo_mezclado_con_sin_asignar(self, client):
+        """'!*' junto a un grupo devuelve tareas sin asignar y del grupo."""
+        client._get = MagicMock(return_value={"issues": [
+            self._issue_json(1, 12, "Soporte"),
+            self._issue_json(2),
+            self._issue_json(3, 7, "Ana"),
+        ]})
+
+        result = client.get_issues(assigned_to_id=["!*", 12])
+
+        assert sorted(iss.id for iss in result) == [1, 2]
+
+    def test_update_issue_con_grupo_no_transforma_id(self, client):
+        """Editar con assigned_to_id de grupo envía el entero 12 tal cual."""
+        client.update_issue(issue_id=42, assigned_to_id=12)
+
+        client._put.assert_called_once_with(
+            "/issues/42.json", {"issue": {"assigned_to_id": 12}}
+        )
 
 
 class TestParseAttachments:
@@ -632,6 +703,124 @@ class TestGetCurrentUserId:
         result = client.get_current_user_id()  # Segunda llamada
         assert result == 42
         client._get.assert_not_called()  # No debe llamar a la API
+
+
+class TestGetProjectMemberships:
+    """get_project_memberships debe modelar membresías de usuario y de grupo."""
+
+    def test_membresia_de_usuario(self, client):
+        """Una membresía de usuario conserva sus datos y expone el principal."""
+        client._get = MagicMock(return_value={"memberships": [
+            {
+                "id": 3,
+                "user": {"id": 7, "name": "Ana"},
+                "roles": [{"id": 1, "name": "Desarrollador"}],
+                "project": {"id": 42},
+            },
+        ]})
+
+        mbs = client.get_project_memberships(42)
+
+        assert len(mbs) == 1
+        m = mbs[0]
+        assert m.id == 3
+        assert m.user_id == 7
+        assert m.user_name == "Ana"
+        assert m.is_group is False
+        assert m.principal_id == 7
+        assert m.display_name == "Ana"
+
+    def test_membresia_de_grupo(self, client):
+        """Una membresía de grupo expone la identidad del grupo, no de usuario."""
+        client._get = MagicMock(return_value={"memberships": [
+            {
+                "id": 4,
+                "group": {"id": 12, "name": "Soporte"},
+                "roles": [{"id": 1, "name": "Desarrollador"}],
+                "project": {"id": 42},
+            },
+        ]})
+
+        mbs = client.get_project_memberships(42)
+
+        assert len(mbs) == 1
+        m = mbs[0]
+        assert m.id == 4
+        assert m.group_id == 12
+        assert m.group_name == "Soporte"
+        assert m.is_group is True
+        assert m.principal_id == 12
+        assert m.display_name == "Soporte"
+        assert m.user_id == 0
+        assert m.user_name == ""
+
+    def test_membresia_sin_usuario_ni_grupo_se_descarta(self, client):
+        """Una entrada sin clave 'user' ni 'group' se descarta sin excepciones."""
+        client._get = MagicMock(return_value={"memberships": [
+            {"id": 5, "roles": []},
+            {"id": 6, "user": {"id": 7, "name": "Ana"}},
+        ]})
+
+        mbs = client.get_project_memberships(42)
+
+        assert [(m.principal_id, m.display_name) for m in mbs] == [(7, "Ana")]
+
+    def test_respuesta_sin_memberships_devuelve_lista_vacia(self, client):
+        """Si la respuesta no trae 'memberships', devuelve lista vacía."""
+        client._get = MagicMock(return_value={})
+
+        assert client.get_project_memberships(42) == []
+
+    def test_descarta_grupo_sin_id(self, client):
+        """Grupos (o usuarios) sin id de principal se descartan."""
+        client._get = MagicMock(return_value={"memberships": [
+            {"id": 4, "group": {"name": "Soporte"}},
+            {"id": 5, "group": {}},
+            {"id": 6, "user": {"name": "Sin ID"}},
+            {"id": 7, "user": {"id": 9, "name": "Ana"}},
+        ]})
+
+        mbs = client.get_project_memberships(42)
+
+        assert [m.principal_id for m in mbs] == [9]
+
+    def test_una_sola_peticion_sin_groups_json(self, client):
+        """Solo se llama a memberships.json con limit=200; nunca a groups.json."""
+        client._get = MagicMock(return_value={"memberships": []})
+
+        client.get_project_memberships(42)
+
+        client._get.assert_called_once_with(
+            "/projects/42/memberships.json", params={"limit": 200}
+        )
+
+    def test_membresia_sin_id_de_membresia_no_lanza_y_conserva_principal(self, client):
+        """Sin 'id' de membresía se usa 0 y se conserva el principal, sin excepción."""
+        client._get = MagicMock(return_value={"memberships": [
+            {"user": {"id": 7, "name": "Ana"}},
+            {"group": {"id": 12, "name": "Soporte"}},
+        ]})
+
+        mbs = client.get_project_memberships(42)
+
+        assert [(m.id, m.principal_id, m.display_name) for m in mbs] == [
+            (0, 7, "Ana"),
+            (0, 12, "Soporte"),
+        ]
+
+    def test_orden_de_miembros_conserva_respuesta(self, client):
+        """Las membresías válidas (usuario y grupo mezcladas) conservan su orden."""
+        client._get = MagicMock(return_value={"memberships": [
+            {"id": 10, "user": {"id": 7, "name": "Ana"}},
+            {"id": 11, "group": {"id": 12, "name": "Soporte"}},
+            {"id": 12, "user": {"id": 8, "name": "Luis"}},
+            {"id": 13, "group": {"id": 3, "name": "Calidad"}},
+        ]})
+
+        mbs = client.get_project_memberships(42)
+
+        assert [m.principal_id for m in mbs] == [7, 12, 8, 3]
+        assert [m.id for m in mbs] == [10, 11, 12, 13]
 
 
 # ================================================================

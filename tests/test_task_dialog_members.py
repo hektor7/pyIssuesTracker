@@ -6,6 +6,7 @@ import pytest
 from PyQt6.QtWidgets import QDialog
 
 from app.dialogs.task_dialog import TaskDialog
+from app.services.redmine_client import RedmineMembership
 
 
 class TestPopulateMembers:
@@ -81,3 +82,71 @@ class TestPopulateMembers:
         )
         # _populate_fields se llama desde __init__, así que ya debe estar seleccionado
         assert dlg._assigned_combo.currentData() == 5
+
+
+class TestGruposEnAsignacion:
+    """Los grupos miembros del proyecto se ofrecen como un asignado más."""
+
+    def test_grupo_en_lista_de_asignacion(self, qapp):
+        """_load_members_for_project incluye el grupo devuelto por Redmine."""
+        redmine = MagicMock()
+        redmine.get_project_memberships.return_value = [
+            RedmineMembership(id=1, user_id=1, user_name="Ana"),
+            RedmineMembership(id=2, group_id=12, group_name="Soporte", is_group=True),
+        ]
+        dlg = TaskDialog(redmine_client=redmine, current_user_id=1)
+
+        dlg._load_members_for_project(42)
+
+        texts = [
+            dlg._assigned_combo.itemText(i)
+            for i in range(dlg._assigned_combo.count())
+        ]
+        assert texts == ["(Sin asignar)", "Ana", "Soporte"]
+        assert dlg._assigned_combo.itemData(2) == 12
+
+    def test_grupo_se_ordena_alfabeticamente_junto_al_resto(self, qapp):
+        """El grupo se ordena alfabéticamente con el resto, tras el usuario actual."""
+        dlg = TaskDialog(current_user_id=2)
+        members = [(2, "Bob"), (12, "Soporte"), (1, "Ana"), (3, "Luis")]
+
+        dlg._populate_members(members)
+
+        texts = [
+            dlg._assigned_combo.itemText(i)
+            for i in range(dlg._assigned_combo.count())
+        ]
+        assert texts == ["(Sin asignar)", "Bob", "Ana", "Luis", "Soporte"]
+
+    def test_homonimos_se_ordenan_por_id_ascendente(self, qapp):
+        """Usuario y grupo con el mismo nombre coexisten y desempatan por ID."""
+        dlg = TaskDialog(current_user_id=99)
+
+        dlg._populate_members([(12, "Soporte"), (3, "Soporte")])
+
+        data = [
+            dlg._assigned_combo.itemData(i)
+            for i in range(dlg._assigned_combo.count())
+        ]
+        assert data == [0, 3, 12]
+
+    def test_precarga_de_tarea_asignada_a_grupo(self, qapp):
+        """Una tarea con assigned_to_id de grupo preselecciona el grupo."""
+        task_data = {
+            "assigned_to_id": 12,
+            "subject": "Test",
+            "description": "",
+            "project_id": 1,
+            "tracker_id": 1,
+            "priority_id": 2,
+            "category_id": 0,
+            "start_date": "",
+            "due_date": "",
+            "done_ratio": 0,
+            "status_id": 1,
+        }
+
+        dlg = TaskDialog(task_data=task_data, members=[(12, "Soporte")])
+
+        assert dlg._assigned_combo.currentData() == 12
+        assert dlg.assigned_to_id == 12

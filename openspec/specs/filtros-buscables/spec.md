@@ -30,7 +30,7 @@ El sistema SHALL implementar la búsqueda en Prioridad y Categoría usando el mi
 - **THEN** la experiencia de búsqueda es idéntica a la del combo de Proyecto: escribir filtra, Enter selecciona, Escape cierra
 
 ### Requirement: Filtro de Asignado a con multiselección
-El sistema SHALL permitir seleccionar múltiples usuarios en el filtro "Asignado a" del `FilterBar`. El widget de asignado SHALL reemplazar el `QComboBox` actual por un control que muestre checkboxes para cada miembro del proyecto y permita marcar/desmarcar varios.
+El sistema SHALL permitir seleccionar múltiples asignados en el filtro "Asignado a" del `FilterBar`, entendiendo por asignado tanto un usuario como un grupo miembro de los proyectos seleccionados. El widget de asignado SHALL mostrar checkboxes para cada miembro del proyecto y permitir marcar y desmarcar varios.
 
 #### Scenario: Seleccionar múltiples asignados
 - **WHEN** el usuario abre el dropdown de "Asignado a" y marca los checkboxes de "Ana" y "Carlos"
@@ -44,6 +44,18 @@ El sistema SHALL permitir seleccionar múltiples usuarios en el filtro "Asignado
 #### Scenario: Incluir "Asignado a mí" junto con miembros
 - **WHEN** el usuario marca "Asignado a mí" y también marca "Carlos"
 - **THEN** la tabla muestra tareas asignadas al usuario actual Y tareas asignadas a Carlos
+
+#### Scenario: Incluir un grupo miembro del proyecto
+- **WHEN** el proyecto seleccionado tiene el grupo miembro "Soporte"
+- **THEN** el dropdown de "Asignado a" ofrece "Soporte" como una opción marcable más
+
+#### Scenario: Filtrar por un grupo
+- **WHEN** el usuario marca sólo el grupo "Soporte"
+- **THEN** la tabla muestra las tareas asignadas al ID de ese grupo
+
+#### Scenario: Filtrar por un grupo y un usuario
+- **WHEN** el usuario marca el grupo "Soporte" y el usuario "Ana"
+- **THEN** la tabla muestra las tareas asignadas al grupo O a Ana
 
 #### Scenario: Desmarcar todos los asignados
 - **WHEN** el usuario desmarca todos los checkboxes en el filtro "Asignado a"

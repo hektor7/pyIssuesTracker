@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app.services.redmine_client import RedmineClient
+from app.utils.members import principal_de
 from app.widgets.comments_widget import CommentsWidget
 from app.widgets.checklist_widget import ChecklistWidget
 from app.widgets.multi_value_combo import MultiValueCombo, TEXTO_SIN_OPCIONES
@@ -533,8 +534,8 @@ class TaskDialog(QDialog):
                 current_user = (mid, mname)
             else:
                 other_members.append((mid, mname))
-        # Ordenar el resto alfabéticamente
-        other_members.sort(key=lambda x: x[1].lower())
+        # Ordenar el resto alfabéticamente (desempate determinista por ID)
+        other_members.sort(key=lambda x: (x[1].lower(), x[0]))
 
         # Añadir usuario actual primero si es miembro
         if current_user:
@@ -550,7 +551,7 @@ class TaskDialog(QDialog):
     def _load_members_for_project(self, project_id: int):
         try:
             mbs = self._redmine.get_project_memberships(project_id)
-            members = [(m.user_id, m.user_name) for m in mbs if m.user_id]
+            members = [p for p in map(principal_de, mbs) if p[0]]
             self._populate_members(members)
         except Exception as e:
             logger.warning(

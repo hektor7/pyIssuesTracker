@@ -226,7 +226,28 @@ class FilterBar(QWidget):
         self._category_combo.blockSignals(False)
 
     def populate_assignees(self, assignees: list[tuple[int, str]]):
+        """Actualiza los asignados disponibles descartando selecciones huérfanas.
+
+        Los IDs seleccionados que ya no están entre los asignados ni entre las
+        opciones fijas se descartan; si no queda ninguno, se vuelve a "Todos".
+        """
+        prev_selected = [
+            aid for aid in self._assigned_combo.selected_ids()
+            if aid != MultiSelectCombo.ALL
+        ]
         self._assigned_combo.set_items(assignees)
+        if not prev_selected:
+            return
+        valid_ids = {aid for aid, _ in assignees} | {
+            MultiSelectCombo.NONE, MultiSelectCombo.ME,
+        }
+        kept = [aid for aid in prev_selected if aid in valid_ids]
+        if len(kept) == len(prev_selected):
+            return
+        if kept:
+            self._assigned_combo.set_selected_ids(kept)
+        else:
+            self._assigned_combo.set_selected_ids([MultiSelectCombo.ALL])
 
     def set_status(self, status: str):
         for i in range(self._status_combo.count()):

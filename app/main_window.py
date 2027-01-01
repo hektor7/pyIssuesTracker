@@ -39,6 +39,7 @@ from app.dialogs.debug_log_dialog import DebugLogDialog
 from app.services.report_generator import ReportGenerator, REPORT_FIELDS
 from app.tray_icon import TrayManager
 from app.utils.constants import APP_DISPLAY_NAME
+from app.utils.members import principal_de
 from app.utils.projects import descendant_project_ids
 from app.widgets.searchable_combo import make_searchable_combo, update_completer_model
 
@@ -446,11 +447,14 @@ class MainWindow(QMainWindow):
         for pid in project_ids:
             try:
                 mbs = self._redmine.get_project_memberships(pid)
-                members.extend([(m.user_id, m.user_name) for m in mbs if m.user_id])
+                for m in mbs:
+                    mid, mname = principal_de(m)
+                    if mid:
+                        members.append((mid, mname))
             except RedmineError as e:
                 logger.warning("Error al cargar miembros del proyecto %s: %s", pid, e)
                 continue
-        # Dedupe por id de usuario
+        # Dedupe por principal_id (usuario o grupo)
         seen = set()
         unique: list[tuple[int, str]] = []
         for mid, mname in members:
@@ -947,7 +951,7 @@ class MainWindow(QMainWindow):
                 )
             try:
                 mbs = self._redmine.get_project_memberships(default_project_id)
-                members = [(m.user_id, m.user_name) for m in mbs if m.user_id]
+                members = [p for p in map(principal_de, mbs) if p[0]]
             except RedmineError as e:
                 logger.warning(
                     "Error al cargar miembros iniciales del proyecto %s: %s",
@@ -1100,7 +1104,7 @@ class MainWindow(QMainWindow):
                     )
                 try:
                     mbs = self._redmine.get_project_memberships(project_id)
-                    members = [(m.user_id, m.user_name) for m in mbs if m.user_id]
+                    members = [p for p in map(principal_de, mbs) if p[0]]
                 except RedmineError as e:
                     logger.warning(
                         "Error al cargar miembros del proyecto %s (edición): %s",
@@ -1216,7 +1220,7 @@ class MainWindow(QMainWindow):
             )
         try:
             mbs = self._redmine.get_project_memberships(dest_project_id)
-            members = [(m.user_id, m.user_name) for m in mbs if m.user_id]
+            members = [p for p in map(principal_de, mbs) if p[0]]
         except RedmineError as e:
             logger.warning(
                 "Error al cargar miembros del destino %s (copia): %s",
@@ -1356,7 +1360,7 @@ class MainWindow(QMainWindow):
         try:
             if project_id:
                 mbs = self._redmine.get_project_memberships(project_id)
-                members = [(m.user_id, m.user_name) for m in mbs]
+                members = [p for p in map(principal_de, mbs) if p[0]]
         except RedmineError as e:
             logger.warning(
                 "Error al cargar miembros del proyecto %s (asignar): %s",
@@ -1614,7 +1618,9 @@ class MainWindow(QMainWindow):
             try:
                 mbs = self._redmine.get_project_memberships(project_id)
                 for m in mbs:
-                    member_names[m.user_id] = m.user_name
+                    mid, mname = principal_de(m)
+                    if mid:
+                        member_names[mid] = mname
             except RedmineError as e:
                 logger.warning(
                     "Error al cargar miembros del proyecto %s (contexto tabla): %s",

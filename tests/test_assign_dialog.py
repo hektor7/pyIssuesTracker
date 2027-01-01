@@ -47,3 +47,28 @@ class TestAssignDialog:
         """El usuario actual debe aparecer con '(yo)'."""
         items = [dialog._user_combo.itemText(i) for i in range(dialog._user_combo.count())]
         assert "Bob (yo)" in items
+
+
+class TestAssignDialogGrupos:
+    """AssignDialog ofrece grupos y nunca entradas vacías con ID 0."""
+
+    def test_dialogo_muestra_grupo(self, qapp):
+        """El combo ofrece el grupo con su ID como userData."""
+        members = [(1, "Ana"), (12, "Soporte")]
+        dlg = AssignDialog(issue_id=42, members=members, current_user_id=1)
+
+        items = [
+            (dlg._user_combo.itemText(i), dlg._user_combo.itemData(i))
+            for i in range(dlg._user_combo.count())
+        ]
+        assert ("Soporte", 12) in items
+
+    def test_dialogo_no_muestra_entrada_vacia_id_cero(self, qapp):
+        """Una entrada con ID 0 (fantasma de membresía de grupo) no se muestra."""
+        members = [(0, ""), (1, "Ana"), (12, "Soporte")]
+        dlg = AssignDialog(issue_id=42, members=members, current_user_id=1)
+
+        data = [dlg._user_combo.itemData(i) for i in range(dlg._user_combo.count())]
+        texts = [dlg._user_combo.itemText(i) for i in range(dlg._user_combo.count())]
+        assert 0 not in data
+        assert "" not in texts

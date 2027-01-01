@@ -512,6 +512,125 @@ from app.dialogs.task_dialog import TaskDialog
 from app.widgets.checklist_widget import ChecklistWidget
 
 
+class TestFilterBarAsignadosGrupos:
+    """El filtro "Asignado a" debe tratar los grupos como asignados."""
+
+    def test_filtro_asignado_a_ofrece_grupo(self, qapp):
+        """El combo ofrece usuarios y grupos miembros igual que el resto."""
+        fb = FilterBar()
+        fb.populate_assignees([(7, "Ana"), (12, "Soporte")])
+
+        items = [
+            (
+                fb._assigned_combo._list.item(i).text(),
+                fb._assigned_combo._list.item(i).data(Qt.ItemDataRole.UserRole),
+            )
+            for i in range(fb._assigned_combo._list.count())
+        ]
+        assert ("Ana", 7) in items
+        assert ("Soporte", 12) in items
+
+    def test_filtro_asignado_a_filtra_por_grupo(self, qapp):
+        """Seleccionar solo el grupo envía su ID (12) como assigned_to_id."""
+        from unittest.mock import MagicMock, patch
+
+        from app.main_window import MainWindow
+
+        with (
+            patch.object(MainWindow, "_setup_ui"),
+            patch.object(MainWindow, "_setup_menu"),
+            patch.object(MainWindow, "_setup_tray"),
+            patch.object(MainWindow, "_restore_window_state"),
+        ):
+            w = MainWindow()
+        fb = FilterBar()
+        fb.populate_assignees([(7, "Ana"), (12, "Soporte")])
+        fb.set_assigned_to([12])
+        w._filter_bar = fb
+        w._redmine = MagicMock()
+        w._redmine.get_issues.return_value = []
+        w._task_table = MagicMock()
+        w._status_indicator = MagicMock()
+        w._update_task_table_context = MagicMock()
+
+        w._cargar_issues(track_known=False)
+
+        kwargs = w._redmine.get_issues.call_args.kwargs
+        assert kwargs["assigned_to_id"] == [12]
+
+    def test_persistencia_filtro_con_grupo(self, qapp):
+        """Un ID de grupo persiste y se restaura si sigue siendo miembro."""
+        from unittest.mock import patch
+
+        from app.main_window import MainWindow
+
+        with (
+            patch.object(MainWindow, "_setup_ui"),
+            patch.object(MainWindow, "_setup_menu"),
+            patch.object(MainWindow, "_setup_tray"),
+            patch.object(MainWindow, "_restore_window_state"),
+        ):
+            w = MainWindow()
+        prev = w._settings.filter_assigned_to
+        try:
+            fb = FilterBar()
+            fb.populate_assignees([(7, "Ana"), (12, "Soporte")])
+            fb.set_assigned_to([12])
+            w._on_filter_assigned_changed(fb.selected_assigned_to)
+            assert w._settings.filter_assigned_to == [12]
+
+            fb_restored = FilterBar()
+            fb_restored.populate_assignees([(7, "Ana"), (12, "Soporte")])
+            fb_restored.set_assigned_to(w._settings.filter_assigned_to)
+            assert fb_restored.selected_assigned_to == [12]
+
+            # Los IDs de usuario siguen persistiendo y restaurándose igual
+            fb_restored.set_assigned_to([7])
+            w._on_filter_assigned_changed(fb_restored.selected_assigned_to)
+            assert w._settings.filter_assigned_to == [7]
+        finally:
+            w._settings.filter_assigned_to = prev
+
+    def test_main_window_descarta_grupo_huerfano_al_recargar_miembros(self, qapp):
+        """Al recargar miembros en MainWindow, el grupo huérfano sale del filtro."""
+        from unittest.mock import MagicMock, patch
+
+        from app.main_window import MainWindow
+        from app.services.redmine_client import RedmineMembership
+
+        with (
+            patch.object(MainWindow, "_setup_ui"),
+            patch.object(MainWindow, "_setup_menu"),
+            patch.object(MainWindow, "_setup_tray"),
+            patch.object(MainWindow, "_restore_window_state"),
+        ):
+            w = MainWindow()
+        fb = FilterBar()
+        fb.populate_assignees([(7, "Ana"), (12, "Soporte")])
+        fb.set_assigned_to([12])
+        w._filter_bar = fb
+        w._redmine = MagicMock()
+        w._redmine.get_project_memberships.return_value = [
+            RedmineMembership(id=1, user_id=7, user_name="Ana"),
+        ]
+
+        w._cargar_miembros_proyecto([10])
+
+        assert 12 not in w._filter_bar.selected_assigned_to
+        assert w._filter_bar.selected_assigned_to == [MultiSelectCombo.ALL]
+
+    def test_grupo_que_ya_no_es_miembro_descarta_seleccion(self, qapp):
+        """Un grupo marcado que deja de ser miembro se descarta del filtro."""
+        fb = FilterBar()
+        fb.populate_assignees([(7, "Ana"), (12, "Soporte")])
+        fb.set_assigned_to([12])
+
+        fb.populate_assignees([(7, "Ana")])
+
+        assert 12 not in fb.selected_assigned_to
+        assert fb.selected_assigned_to == [MultiSelectCombo.ALL]
+
+
 class TestChecklistCreateMode:
     """Verifica que el checklist funciona en modo creación."""
 

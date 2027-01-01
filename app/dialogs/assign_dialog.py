@@ -36,6 +36,8 @@ class AssignDialog(QDialog):
         self._user_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self._user_combo.setEnabled(False)
         for uid, uname in self._members:
+            if not uid:
+                continue
             label = f"{uname}"
             if uid == self._current_user_id:
                 label += " (yo)"

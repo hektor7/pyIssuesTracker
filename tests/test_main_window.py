@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import MagicMock, patch
 from datetime import date
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from app.main_window import MainWindow
 from app.services.redmine_client import (
     RedmineError, RedmineValidationError, RedmineProject,
     RedmineIssue, RedmineJournal, RedmineClient, RedmineSSOError,
+    RedmineMembership,
 )
 from app.services.report_generator import (
     ReportGenerator, REPORT_COLUMNS, REPORT_FIELDS, DEFAULT_FIELD_KEYS,
@@ -86,6 +88,25 @@ class TestAsignarTarea:
             42, 3, notes=""
         )
 
+
+    def test_asignar_tarea_pasa_miembros_sin_principal_cero(self, main_window):
+        """_asignar_tarea pasa a AssignDialog la lista sin entradas con id 0."""
+        main_window._task_table.get_selected_issue_id.return_value = 42
+        main_window._task_table.get_selected_row_data.return_value = {"project_id": 5}
+        main_window._redmine.get_project_memberships.return_value = [
+            RedmineMembership(id=1, user_id=7, user_name="Ana"),
+            RedmineMembership(id=2, group_id=12, group_name="Soporte", is_group=True),
+            RedmineMembership(id=3),  # sin principal → (0, "")
+        ]
+        dlg = self._make_mock_dialog(selected_user_id=12, notes="")
+
+        with self._patch_assign_dialog(dlg) as mock_cls:
+            main_window._asignar_tarea()
+
+        members = mock_cls.call_args.args[1]
+        assert members == [(7, "Ana"), (12, "Soporte")]
+        assert all(mid for mid, _ in members)
+        main_window._redmine.assign_issue.assert_called_once_with(42, 12, notes="")
 
 class TestCompletarTarea:
     def _make_mock_dialog(self, notes: str):
@@ -393,6 +414,55 @@ class TestNuevaTareaValidationErrors:
             assert "Proyecto no puede estar en blanco" in call_args[0][2]
 
 
+class TestNuevaTareaAsignadoGrupo:
+    """La creación de tareas envía el ID de grupo seleccionado sin transformarlo."""
+
+    def test_crear_tarea_envia_id_de_grupo(self, qapp):
+        """Seleccionar el grupo "Soporte" envía assigned_to_id=12 a create_issue."""
+        with (
+            patch.object(MainWindow, "_setup_ui"),
+            patch.object(MainWindow, "_setup_menu"),
+            patch.object(MainWindow, "_setup_tray"),
+            patch.object(MainWindow, "_restore_window_state"),
+        ):
+            w = MainWindow()
+        w._redmine = MagicMock()
+        w._task_table = MagicMock()
+        w._filter_bar = MagicMock()
+        w._filter_bar.selected_project_id = 0
+        w._cargar_issues = MagicMock()
+        w._projects = []
+        w._trackers = []
+        w._priorities = []
+        w._statuses = []
+        w._current_user_id = 1
+
+        mock_dlg = MagicMock()
+        mock_dlg.exec.return_value = QDialog.DialogCode.Accepted
+        mock_dlg.project_id = 1
+        mock_dlg.subject = "Test"
+        mock_dlg.description = ""
+        mock_dlg.tracker_id = 1
+        mock_dlg.priority_id = 2
+        mock_dlg.category_id = 0
+        mock_dlg.assigned_to_id = 12
+        mock_dlg.start_date = ""
+        mock_dlg.due_date = ""
+        mock_dlg.due_enabled = False
+        mock_dlg.done_ratio = 0
+        mock_dlg.upload_tokens = []
+        mock_dlg.custom_fields = {}
+        mock_dlg.pending_checklist_items = []
+        w._redmine.create_issue.return_value = {"issue": {"id": 99}}
+
+        with patch("app.main_window.TaskDialog", return_value=mock_dlg) as mock_td:
+            mock_td.DialogCode = QDialog.DialogCode
+            w._nueva_tarea()
+
+        kwargs = w._redmine.create_issue.call_args.kwargs
+        assert kwargs["assigned_to_id"] == 12
+
+
 class TestEditarTareaValidationErrors:
     """Tests para manejo de RedmineValidationError en _editar_tarea()."""
 
@@ -534,6 +604,63 @@ class TestEditarTareaValidationErrors:
         assert task_data["assigned_to_id"] == 0
 
 
+class TestEditarTareaAsignadoGrupo:
+    """_editar_tarea pasa los grupos del proyecto a TaskDialog."""
+
+    @pytest.fixture
+    def main_window(self, qapp):
+        with (
+            patch.object(MainWindow, "_setup_ui"),
+            patch.object(MainWindow, "_setup_menu"),
+            patch.object(MainWindow, "_setup_tray"),
+            patch.object(MainWindow, "_restore_window_state"),
+        ):
+            w = MainWindow()
+            w._redmine = MagicMock()
+            w._task_table = MagicMock()
+            w._filter_bar = MagicMock()
+            w._cargar_issues = MagicMock()
+            w._projects = []
+            w._trackers = []
+            w._priorities = []
+            w._statuses = []
+            w._current_user_id = 1
+            return w
+
+    def test_editar_tarea_pasa_grupos_a_task_dialog(self, main_window):
+        """El kwarg members de TaskDialog incluye grupos y descarta ceros."""
+        main_window._redmine.get_issue_with_journals.return_value = {
+            "id": 42,
+            "subject": "Test",
+            "description": "",
+            "project": {"id": 5},
+            "tracker": {"id": 1},
+            "priority": {"id": 2},
+            "category_id": 0,
+            "start_date": "",
+            "done_ratio": 0,
+            "status": {"id": 1},
+            "_journals": [],
+            "_attachments": [],
+        }
+        main_window._redmine.get_project_issue_categories.return_value = []
+        main_window._redmine.get_project_memberships.return_value = [
+            RedmineMembership(id=1, user_id=7, user_name="Ana"),
+            RedmineMembership(id=2, group_id=12, group_name="Soporte", is_group=True),
+            RedmineMembership(id=3),
+        ]
+        mock_dlg = MagicMock()
+        mock_dlg.exec.return_value = QDialog.DialogCode.Rejected
+
+        with patch("app.main_window.TaskDialog", return_value=mock_dlg) as mock_td:
+            mock_td.DialogCode = QDialog.DialogCode
+            main_window._editar_tarea(42)
+
+        members = mock_td.call_args.kwargs["members"]
+        assert members == [(7, "Ana"), (12, "Soporte")]
+        assert all(mid for mid, _ in members)
+
+
 class TestEditarTareaGuardaComentario:
     """Al confirmar la edición, el comentario pendiente debe guardarse como nota."""
 
@@ -656,6 +783,40 @@ class TestMultiProjectAgregacion:
         main_window._filter_bar.populate_assignees.assert_called_once_with(
             [(1, "Ana"), (2, "Luis")]
         )
+
+    def test_miembros_incluyen_grupos_deduplicados(self, main_window):
+        """Los grupos miembros se incluyen y se deduplican por principal_id."""
+        user = SimpleNamespace(user_id=1, user_name="Ana")
+        group = RedmineMembership(
+            id=2, group_id=12, group_name="Soporte", is_group=True
+        )
+        group_dup = SimpleNamespace(principal_id=12, display_name="Soporte")
+        main_window._redmine.get_project_memberships.side_effect = [
+            [user, group], [group_dup],
+        ]
+        main_window._cargar_miembros_proyecto([10, 20])
+        main_window._filter_bar.populate_assignees.assert_called_once_with(
+            [(1, "Ana"), (12, "Soporte")]
+        )
+
+    def test_cargar_miembros_un_proyecto_falla_y_otro_aporta(self, main_window, caplog):
+        """Un proyecto que falla no impide que otro aporte miembros y avisa."""
+        user = SimpleNamespace(user_id=7, user_name="Ana")
+        group = RedmineMembership(
+            id=2, group_id=12, group_name="Soporte", is_group=True
+        )
+        main_window._redmine.get_project_memberships.side_effect = [
+            RedmineError("boom"),
+            [user, group],
+        ]
+
+        with caplog.at_level(logging.WARNING):
+            main_window._cargar_miembros_proyecto([10, 20])
+
+        main_window._filter_bar.populate_assignees.assert_called_once_with(
+            [(7, "Ana"), (12, "Soporte")]
+        )
+        assert "10" in caplog.text
 
     def test_sin_proyectos_limpia_categorias(self, main_window):
         main_window._cargar_categorias_proyecto([])
@@ -785,6 +946,28 @@ class TestCopiarTareaOtroProyecto:
         # Categorías y miembros del destino se cargan antes de abrir el diálogo
         main_window._redmine.get_project_issue_categories.assert_called_once_with(5)
         main_window._redmine.get_project_memberships.assert_called_once_with(5)
+
+    def test_copiar_tarea_incluye_grupos_del_destino(self, main_window):
+        """Los miembros del proyecto destino incluyen grupos y descartan ceros."""
+        main_window._redmine.get_issue_with_journals.return_value = self._issue()
+        main_window._redmine.get_project_issue_categories.return_value = []
+        main_window._redmine.get_project_memberships.return_value = [
+            RedmineMembership(id=1, user_id=7, user_name="Ana"),
+            RedmineMembership(id=2, group_id=12, group_name="Soporte", is_group=True),
+        ]
+
+        with (
+            patch("app.main_window.ProjectSelectDialog") as mock_sel,
+            patch("app.main_window.TaskDialog") as mock_td,
+        ):
+            mock_sel.DialogCode = QDialog.DialogCode
+            mock_sel.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            mock_sel.return_value.selected_project_id = 5
+            mock_td.DialogCode = QDialog.DialogCode
+            mock_td.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            main_window._copiar_tarea_otro_proyecto(42)
+
+        assert mock_td.call_args.kwargs["members"] == [(7, "Ana"), (12, "Soporte")]
 
 
 class TestCopiarTareaCreacionEnDestino:
@@ -1546,6 +1729,19 @@ class TestReportUsersOrden:
         w._current_user_id = 0
         assert w._report_users() == [(10, "Ana"), (11, "Luis"), (12, "Marta")]
 
+
+    def test_report_users_excluye_grupos(self, main_window):
+        """'Usuarios implicados' del informe sigue excluyendo los grupos."""
+        w = main_window
+        w._filter_bar.selected_project_ids = []
+        w._projects = [(1, "P1")]
+        w._redmine.get_project_memberships.return_value = [
+            RedmineMembership(id=1, user_id=7, user_name="Ana"),
+            RedmineMembership(id=2, group_id=12, group_name="Soporte", is_group=True),
+        ]
+        w._current_user_id = 0
+
+        assert w._report_users() == [(7, "Ana")]
 
 class TestGenerarInforme:
     """Flujo de _generar_informe (tareas 6.1.2 a 6.1.6)."""
@@ -2475,3 +2671,34 @@ class TestReportCustomFieldsNoJSON:
         assert main_window._report_custom_fields_for_projects([1]) == [
             (3, "Cliente")
         ]
+
+
+class TestContextoTablaGrupos:
+    """El contexto de la tabla resuelve nombres de usuario y de grupo."""
+
+    def test_contexto_tabla_resuelve_nombre_de_grupo(self, main_window):
+        """El mapa de nombres contiene 12->Soporte y 7->Ana, sin la clave 0."""
+        main_window._task_table.get_selected_row_data.return_value = {"project_id": 5}
+        main_window._redmine.get_project_memberships.return_value = [
+            RedmineMembership(id=1, user_id=7, user_name="Ana"),
+            RedmineMembership(id=2, group_id=12, group_name="Soporte", is_group=True),
+        ]
+
+        main_window._update_task_table_context()
+
+        args = main_window._task_table.set_context_data.call_args.args
+        assert args[3] == {7: "Ana", 12: "Soporte"}
+        assert 0 not in args[3]
+
+    def test_contexto_tabla_homonimos_no_se_sobrescriben(self, main_window):
+        """Usuario y grupo homónimos conservan ambas claves en el mapa."""
+        main_window._task_table.get_selected_row_data.return_value = {"project_id": 5}
+        main_window._redmine.get_project_memberships.return_value = [
+            RedmineMembership(id=1, user_id=3, user_name="Soporte"),
+            RedmineMembership(id=2, group_id=12, group_name="Soporte", is_group=True),
+        ]
+
+        main_window._update_task_table_context()
+
+        args = main_window._task_table.set_context_data.call_args.args
+        assert args[3] == {3: "Soporte", 12: "Soporte"}
